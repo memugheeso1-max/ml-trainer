@@ -15,7 +15,7 @@ summary = analyze_dataset(df)
 st.caption(f"{summary['rows']:,} rows · {summary['columns']} columns · {summary['missing']:,} missing values")
 st.subheader("Column overview")
 overview = pd.DataFrame([{"Column": c, "Type": str(df[c].dtype), "Missing": int(df[c].isna().sum()), "Unique values": int(df[c].nunique(dropna=True))} for c in df.columns])
-st.dataframe(overview, hide_index=True, width="stretch")
+st.dataframe(overview, hide_index=True, width="stretch", alt="Dataset column summary overview")
 numeric = summary["numeric"]
 if numeric:
     feature = st.selectbox("Feature distribution", numeric)

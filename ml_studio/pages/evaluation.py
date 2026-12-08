@@ -20,7 +20,13 @@ def highlight_selected(row):
     color = "background-color: #e5f5ef; font-weight: 600" if row.get("Model") == best else ""
     return [color] * len(row)
 
-st.dataframe(data.style.apply(highlight_selected, axis=1), hide_index=True, width="stretch", column_config={c: st.column_config.NumberColumn(c, format="%.3f") for c in data.select_dtypes("number").columns})
+st.dataframe(
+    data.style.apply(highlight_selected, axis=1),
+    hide_index=True,
+    width="stretch",
+    alt="Evaluation metrics table for all trained models",
+    column_config={c: st.column_config.NumberColumn(c, format="%.3f") for c in data.select_dtypes("number").columns},
+)
 metric = "F1" if result["task"].endswith("classification") else "R²"
 if metric in valid:
     chart = px.bar(valid, x="Model", y=metric, color="Model", title=f"Held-out {metric} comparison", text_auto=".3f", color_discrete_sequence=px.colors.qualitative.Safe)
@@ -42,9 +48,11 @@ if hasattr(model, "feature_importances_"):
         imp = pd.DataFrame({"Feature": names, "Importance": model.feature_importances_}).sort_values("Importance", ascending=False).head(15)
         st.subheader("Feature importance")
         st.caption("Tree-based model feature importance; this describes split usage and does not establish causation.")
-        st.bar_chart(imp.set_index("Feature"), horizontal=True)
+        st.bar_chart(imp.set_index("Feature"), horizontal=True, alt="Top feature importances from the selected tree model")
     except (ValueError, AttributeError):
         pass
+for note in result.get("notes", []):
+    st.info(note)
 
 with st.sidebar:
     st.markdown("### ML Assistant")

@@ -1,81 +1,181 @@
-from io import BytesIO
+from hashlib import sha256
 
 import pandas as pd
 import streamlit as st
 
-from ml_studio.core.analyzer import analyze_dataset, infer_target
-from ml_studio.ui.components import require_project, save_current
+from ml_studio.core.analyzer import analyze_dataset, infer_target, recommend_targets
+from ml_studio.core.samples import get_sample_catalog, load_sample_dataset
+from ml_studio.ui.components import (
+    cached_online_fetch,
+    cached_online_search,
+    require_project,
+    save_current,
+)
 
 if not require_project():
     st.stop()
-project = st.session_state.project
-st.title("Dataset")
-st.caption("Bring your data into the workspace, shape it, and choose what the model should learn.")
 
-up, sample = st.columns([2, 1], vertical_alignment="bottom")
+project = st.session_state.project
+slug = project["slug"]
+st.title("Dataset")
+st.caption("Import your data, fetch a public dataset online, or pick a built-in sample to shape and train.")
+
+catalog = get_sample_catalog()
+sample_labels = {item["name"]: item["id"] for item in catalog}
+
+up, online_col, sample_col = st.columns([2, 1.5, 2], vertical_alignment="bottom")
 with up:
-    uploaded = st.file_uploader("Import CSV or Excel", type=["csv", "xlsx", "xls"], help="Files are processed locally by this application.")
+    uploaded = st.file_uploader(
+        "Import CSV or Excel",
+        type=["csv", "xlsx", "xls"],
+        key=f"dataset_uploader_{slug}",
+        help="Files are processed locally by this application.",
+    )
     if uploaded:
         try:
-            data = pd.read_csv(uploaded) if uploaded.name.lower().endswith(".csv") else pd.read_excel(uploaded)
-            if data.empty or data.shape[1] == 0:
-                st.error("That file does not contain any data rows and columns.")
-            else:
-                st.session_state.dataset = data
-                st.session_state.trained = None
-                st.success(f"Loaded {len(data):,} rows and {len(data.columns)} columns.")
+            raw = uploaded.getvalue()
+            sig = f"{slug}:{sha256(raw).hexdigest()}"
+            if st.session_state.get("dataset_upload_signature") != sig:
+                data = pd.read_csv(uploaded) if uploaded.name.lower().endswith(".csv") else pd.read_excel(uploaded)
+                if data.empty or data.shape[1] == 0:
+                    st.error("That file does not contain any data rows and columns.")
+                else:
+                    st.session_state.dataset = data
+                    st.session_state.trained = None
+                    st.session_state.dataset_upload_signature = sig
+                    rec = recommend_targets(data, project.get("description", ""))
+                    if rec["recommended"]:
+                        project["target"] = rec["recommended"]
+                    save_current()
+                    st.success(f"Loaded {len(data):,} rows and {len(data.columns)} columns.")
+                    st.rerun()
         except Exception as exc:
             st.error(f"Could not read this file. Check that it is a valid CSV or Excel workbook. Details: {exc}")
-with sample:
-    if st.button("Load example dataset", icon=":material/auto_awesome:"):
-        st.session_state.dataset = pd.DataFrame({"Study Hours": [2,5,7,1,4,6,3,8,2,7,5,9,1,6,4,8,3,7,2,9,5,6,4,8], "Attendance": [60,80,90,40,72,88,65,96,55,92,78,98,42,85,70,94,63,89,58,99,81,87,74,95], "Previous Marks": [40,70,82,30,62,78,50,91,38,86,69,95,28,76,60,88,48,84,35,97,72,79,66,93], "Result": ["Fail","Pass","Pass","Fail","Pass","Pass","Fail","Pass","Fail","Pass","Pass","Pass","Fail","Pass","Pass","Pass","Fail","Pass","Fail","Pass","Pass","Pass","Pass","Pass"]})
-        st.session_state.trained = None
-        st.rerun()
 
-if st.session_state.dataset is None:
-    st.session_state.dataset = pd.DataFrame({"Study Hours": [2,5,7,1], "Attendance": [60,80,90,40], "Previous Marks": [40,70,82,30], "Result": ["Fail","Pass","Pass","Fail"]})
-    project["dataset"] = st.session_state.dataset
-    save_current()
+with online_col:
+    online_open = st.popover("Fetch online", icon=":material/travel_explore:", width="stretch")
+    with online_open:
+        query = st.text_input(
+            "Topic or CSV URL",
+            value=project.get("description", ""),
+            placeholder="e.g. gold prices, titanic, weather",
+            key=f"ds_online_query_{slug}",
+        )
+        if st.button("Search", key=f"ds_online_search_{slug}", type="primary", width="stretch") and query.strip():
+            with st.spinner("Searching…"):
+                opts, diags = cached_online_search(query.strip())
+            st.session_state[f"ds_online_opts_{slug}"] = opts
+            st.session_state[f"ds_online_diags_{slug}"] = diags
+        for idx, opt in enumerate(st.session_state.get(f"ds_online_opts_{slug}", [])):
+            st.markdown(f"**{opt['title']}**")
+            st.caption(opt["source"])
+            if st.button("Load", key=f"ds_online_load_{slug}_{idx}", width="stretch"):
+                try:
+                    with st.spinner("Downloading…"):
+                        fetched_df, meta = cached_online_fetch(opt)
+                    st.session_state.dataset = fetched_df
+                    st.session_state.trained = None
+                    rec = recommend_targets(fetched_df, project.get("description", ""))
+                    project["target"] = meta.get("target_hint") if meta.get("target_hint") in fetched_df.columns else rec["recommended"]
+                    save_current()
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+
+with sample_col:
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        chosen_sample_name = st.selectbox(
+            "Sample dataset",
+            list(sample_labels.keys()),
+            key=f"sample_select_{slug}",
+        )
+        if st.button("Load", key=f"load_sample_{slug}", icon=":material/auto_awesome:"):
+            sample_df, sample_meta = load_sample_dataset(sample_labels[chosen_sample_name])
+            st.session_state.dataset = sample_df
+            st.session_state.trained = None
+            project["target"] = sample_meta["recommended_target"]
+            save_current()
+            st.rerun()
+
 df = st.session_state.dataset
+if df is None:
+    st.info("No dataset is loaded in this project yet. Upload a file, fetch one online, or load a sample dataset above.")
+    st.stop()
+
 if df.empty or not len(df.columns):
     st.info("Your dataset is empty. Import a file or add columns and rows below.")
 
+dirty = False
 stats = analyze_dataset(df)
 metrics = st.columns(4)
-for col, label, value in zip(metrics, ["Rows", "Columns", "Missing cells", "Input features"], [f"{stats['rows']:,}", f"{stats['columns']:,}", f"{stats['missing']:,}", f"{max(0, stats['columns'] - 1):,}"]):
+for col, label, value in zip(
+    metrics,
+    ["Rows", "Columns", "Missing cells", "Input features"],
+    [f"{stats['rows']:,}", f"{stats['columns']:,}", f"{stats['missing']:,}", f"{max(0, stats['columns'] - 1):,}"],
+):
     col.metric(label, value)
+
 st.subheader("Data grid")
 st.caption("Edit cells directly. Use the table toolbar to add or delete rows and columns.")
-edited = st.data_editor(df, num_rows="dynamic", width="stretch", height=340, key="data_grid", column_config={c: st.column_config.Column(c, help=f"Detected type: {df[c].dtype}") for c in df.columns})
-if not edited.equals(df):
-    st.session_state.dataset = edited
-    st.session_state.trained = None
-    df = edited
-    stats = analyze_dataset(df)
-controls = st.columns([1, 1, 2])
-with controls[0]:
-    new_col = st.text_input("New column", placeholder="Column name", label_visibility="collapsed", key="new_col_name")
-    if st.button("＋ Add column", key="add_column"):
-        name = new_col.strip() or f"Column {len(df.columns)+1}"
-        if name in df.columns: st.error("That column name already exists.")
-        else:
-            df[name] = pd.NA
-            st.session_state.dataset = df
-            st.session_state.trained = None
-            st.rerun()
-with controls[1]:
-    to_drop = st.selectbox("Column to delete", list(df.columns), key="drop_col", label_visibility="collapsed") if len(df.columns) else None
-    if st.button("Delete column", key="delete_column", disabled=not bool(to_drop)):
-        st.session_state.dataset = df.drop(columns=[to_drop])
+if len(df) > 25000:
+    st.caption(f"Showing first 5,000 of {len(df):,} rows in the interactive preview to keep editing responsive.")
+    st.dataframe(df.head(5000), hide_index=True, width="stretch", height=340, alt="Dataset preview table")
+else:
+    edited = st.data_editor(
+        df,
+        num_rows="dynamic",
+        width="stretch",
+        height=340,
+        key=f"data_grid_{slug}",
+        alt="Editable dataset table",
+        column_config={c: st.column_config.Column(c, help=f"Detected type: {df[c].dtype}") for c in df.columns},
+    )
+    if not edited.equals(df):
+        st.session_state.dataset = edited
         st.session_state.trained = None
-        st.rerun()
+        df = edited
+        stats = analyze_dataset(df)
+        dirty = True
+
+controls = st.columns([1, 1, 2], vertical_alignment="bottom")
+with controls[0]:
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        new_col = st.text_input("New column", placeholder="Column name", label_visibility="collapsed", key=f"new_col_name_{slug}")
+        if st.button("＋ Add column", key=f"add_column_{slug}"):
+            name = new_col.strip() or f"Column {len(df.columns)+1}"
+            if name in df.columns:
+                st.error("That column name already exists.")
+            else:
+                df = df.copy()
+                df[name] = pd.NA
+                st.session_state.dataset = df
+                st.session_state.trained = None
+                save_current()
+                st.rerun()
+with controls[1]:
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        to_drop = st.selectbox("Column to delete", list(df.columns), key=f"drop_col_{slug}", label_visibility="collapsed") if len(df.columns) else None
+        if st.button("Delete column", key=f"delete_column_{slug}", disabled=not bool(to_drop)):
+            st.session_state.dataset = df.drop(columns=[to_drop])
+            st.session_state.trained = None
+            if project.get("target") == to_drop:
+                project["target"] = None
+            save_current()
+            st.rerun()
 with controls[2]:
-    st.download_button("Export dataset as CSV", df.to_csv(index=False).encode("utf-8"), f"{project['slug']}_dataset.csv", "text/csv", icon=":material/download:")
+    st.download_button(
+        "Export dataset as CSV",
+        df.to_csv(index=False).encode("utf-8"),
+        f"{slug}_dataset.csv",
+        "text/csv",
+        icon=":material/download:",
+    )
+
 with st.expander("Rename a column"):
     rename_cols = st.columns([1, 1, 1], vertical_alignment="bottom")
-    old_name = rename_cols[0].selectbox("Column", list(df.columns), key="rename_source") if len(df.columns) else None
-    renamed = rename_cols[1].text_input("New name", key="rename_destination")
-    if rename_cols[2].button("Rename", disabled=not bool(old_name and renamed.strip()), key="rename_column"):
+    old_name = rename_cols[0].selectbox("Column", list(df.columns), key=f"rename_source_{slug}") if len(df.columns) else None
+    renamed = rename_cols[1].text_input("New name", key=f"rename_destination_{slug}")
+    if rename_cols[2].button("Rename", disabled=not bool(old_name and renamed.strip()), key=f"rename_column_{slug}"):
         new_name = renamed.strip()
         if new_name in df.columns and new_name != old_name:
             st.error("A column with that name already exists.")
@@ -84,31 +184,52 @@ with st.expander("Rename a column"):
             if project.get("target") == old_name:
                 project["target"] = new_name
             st.session_state.trained = None
+            save_current()
             st.rerun()
 
 st.subheader("Target and problem")
-description = st.text_input("Describe what you want to learn (optional)", value=project.get("description", ""), placeholder="I want to predict whether a student will pass based on their study history.")
+description = st.text_input(
+    "Describe what you want to learn (optional)",
+    value=project.get("description", ""),
+    key=f"dataset_desc_{slug}",
+    placeholder="I want to predict disease from symptoms, or predict house prices.",
+)
 if description != project.get("description", ""):
     project["description"] = description
     inferred = infer_target(description, list(df.columns))
     if inferred:
         project["target"] = inferred
+    dirty = True
+
 cols = list(df.columns)
-suggested = project.get("target") if project.get("target") in cols else (stats["candidates"][0]["column"] if stats["candidates"] else cols[-1] if cols else None)
-target = st.selectbox("Target column", cols, index=cols.index(suggested) if suggested in cols else 0, key="target_column", disabled=not cols, help="The value the model should predict. You can always change this selection.") if cols else None
+rec = recommend_targets(df, description)
+suggested = project.get("target") if project.get("target") in cols else rec["recommended"]
+target = (
+    st.selectbox(
+        "Target column",
+        cols,
+        index=cols.index(suggested) if suggested in cols else 0,
+        key=f"target_column_{slug}",
+        disabled=not cols,
+        help="The value the model should predict. You can always change this selection.",
+    )
+    if cols
+    else None
+)
 if target:
-    project["target"] = target
+    if project.get("target") != target:
+        project["target"] = target
+        project["target_confirmed"] = True
+        dirty = True
     n_unique = int(df[target].nunique(dropna=True))
-    reason = "You mentioned this column in the project description." if target == infer_target(description, cols) else f"It has {n_unique} distinct value(s), which can be suitable for learning a target."
-    st.info(f"Suggested target: **{target}** — {reason}")
+    reason = "You mentioned this column in the project description." if target == infer_target(description, cols) else f"It has {n_unique} distinct value(s), suitable for learning a target."
+    st.info(f"Selected target: **{target}** — {reason}")
     st.caption(f"Detected types: {len(stats['numeric'])} numerical · {len(stats['categorical'])} categorical. Target classes/values: {n_unique}.")
+    if rec["ignored_columns"]:
+        st.caption(f"Likely ID or constant columns (excluded by default during training): {', '.join(rec['ignored_columns'])}")
 else:
     st.warning("Add at least one column and select a target to continue.")
-project["dataset"] = st.session_state.dataset
-save_current()
 
-with st.expander("ML Assistant", expanded=False):
-    st.write(f"Your dataset currently contains **{len(df):,} examples** and **{len(df.columns)} columns**.")
-    if target:
-        st.write(f"**{target}** is selected as the value to predict. Preprocessing is fitted on training data only to prevent test data leakage.")
-    st.caption("ML Assistant uses local rule-based explanations in this version; no language model is configured.")
+if dirty:
+    project["dataset"] = df
+    save_current()

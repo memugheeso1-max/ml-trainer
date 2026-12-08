@@ -3,7 +3,7 @@ from pathlib import Path
 import streamlit as st
 
 from ml_studio.core.projects import delete_project, delete_trained_model, list_projects, load_project, rename_project
-from ml_studio.ui.components import inject_styles
+from ml_studio.ui.components import clear_transient_project_state, inject_styles
 
 ROOT = Path(__file__).parent
 PROJECTS = ROOT / "ml_studio" / "projects"
@@ -43,7 +43,7 @@ with st.sidebar:
         st.session_state.project = None
         st.session_state.dataset = None
         st.session_state.trained = None
-        st.session_state.pop("chat_upload_signature", None)
+        clear_transient_project_state()
         st.switch_page(CHAT_PAGE)
 
     projects = list_projects(PROJECTS)
@@ -58,6 +58,7 @@ with st.sidebar:
                 st.session_state.project = load_project(PROJECTS, item["slug"])
                 st.session_state.dataset = st.session_state.project.get("dataset")
                 st.session_state.trained = st.session_state.project.get("trained")
+                clear_transient_project_state()
                 st.rerun()
         with action_col:
             model_action = st.menu_button("⋯", ["Remove trained model", "Delete chat"], key=f"trained_actions_{item['slug']}", help="Manage this model")
@@ -87,6 +88,7 @@ with st.sidebar:
                 st.session_state.project = load_project(PROJECTS, item["slug"])
                 st.session_state.dataset = st.session_state.project.get("dataset")
                 st.session_state.trained = st.session_state.project.get("trained")
+                clear_transient_project_state()
                 st.rerun()
         with action_col:
             history_action = st.menu_button("⋯", ["Edit dataset", "Rename chat", "Delete chat"], key=f"history_actions_{item['slug']}", help="Edit or delete this chat")
@@ -94,6 +96,7 @@ with st.sidebar:
             st.session_state.project = load_project(PROJECTS, item["slug"])
             st.session_state.dataset = st.session_state.project.get("dataset")
             st.session_state.trained = st.session_state.project.get("trained")
+            clear_transient_project_state()
             st.switch_page(DATASET_PAGE)
         elif history_action == "Rename chat":
             st.session_state.editing_chat_slug = item["slug"]
