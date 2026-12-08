@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from ml_studio.core.analyzer import analyze_dataset, infer_target, recommend_targets
+from ml_studio.core.public_datasets import MAX_DATASET_BYTES, list_public_dataset_files, load_public_table, search_public_datasets
 from ml_studio.core.samples import get_sample_catalog, load_sample_dataset
 from ml_studio.ui.components import (
     cached_online_fetch,
@@ -19,6 +20,105 @@ project = st.session_state.project
 slug = project["slug"]
 st.title("Dataset")
 st.caption("Import your data, fetch a public dataset online, or pick a built-in sample to shape and train.")
+
+
+@st.cache_data(ttl="1h", max_entries=40, show_spinner=False)
+def cached_public_dataset_search(query: str) -> list[dict]:
+    return search_public_datasets(query, limit=50)
+
+
+@st.cache_data(ttl="1h", max_entries=40, show_spinner=False)
+def cached_public_dataset_files(dataset_id: str) -> list[dict]:
+    return list_public_dataset_files(dataset_id)
+
+
+def _format_size(size: int | None) -> str:
+    if size is None:
+        return "size unknown"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+with st.expander("Search full public datasets (Hugging Face)"):
+    st.caption("Search up to 50 public Hub datasets, choose a downloadable CSV/TSV/JSON file, and import its full contents (up to 100 MB). This catalog does not cover every dataset website.")
+    with st.form(f"public_dataset_search_{slug}", border=False):
+        public_query = st.text_input("Dataset topic", placeholder="e.g. disease symptoms, weather, student grades", key=f"public_dataset_query_{slug}")
+        public_search_clicked = st.form_submit_button("Search public datasets", type="primary", icon=":material/search:")
+
+    results_key = f"public_dataset_results_{slug}"
+    if public_search_clicked:
+        if not public_query.strip():
+            st.warning("Enter a topic to search for.")
+        else:
+            try:
+                with st.spinner("Searching the public dataset catalog…"):
+                    st.session_state[results_key] = cached_public_dataset_search(public_query.strip())
+                st.session_state[f"public_dataset_files_{slug}"] = []
+                st.session_state[f"public_dataset_files_for_{slug}"] = None
+                if not st.session_state[results_key]:
+                    st.info("No public datasets matched. Try a shorter or broader search phrase.")
+            except Exception as exc:
+                st.error(f"Could not search the public catalog: {exc}")
+
+    search_results = st.session_state.get(results_key, [])
+    if search_results:
+        dataset_by_id = {item["id"]: item for item in search_results}
+
+        def _dataset_label(dataset_id: str) -> str:
+            downloads = dataset_by_id[dataset_id].get("downloads", 0) or 0
+            return f"{dataset_id} · {downloads:,} downloads"
+
+        public_id = st.selectbox(
+            "Search results",
+            list(dataset_by_id),
+            format_func=_dataset_label,
+            key=f"public_dataset_choice_{slug}",
+        )
+        public_description = (dataset_by_id[public_id].get("description") or "").strip()
+        if public_description:
+            st.caption(public_description[:300])
+        st.link_button("Open dataset page and license", f"https://huggingface.co/datasets/{public_id}", icon=":material/open_in_new:")
+
+        if st.button("Find downloadable data files", key=f"find_public_dataset_files_{slug}", icon=":material/folder_open:"):
+            try:
+                with st.spinner("Checking dataset files…"):
+                    st.session_state[f"public_dataset_files_{slug}"] = cached_public_dataset_files(public_id)
+                st.session_state[f"public_dataset_files_for_{slug}"] = public_id
+                if not st.session_state[f"public_dataset_files_{slug}"]:
+                    st.info("No CSV, TSV, or JSON file was found. This dataset may use another format or a loading script; download/export it from its page and upload it above.")
+            except Exception as exc:
+                st.error(f"Could not list files for this dataset: {exc}")
+
+        if st.session_state.get(f"public_dataset_files_for_{slug}") == public_id:
+            public_files = st.session_state.get(f"public_dataset_files_{slug}", [])
+            if public_files:
+                file_by_path = {item["path"]: item for item in public_files}
+                public_path = st.selectbox(
+                    "Choose a data file",
+                    list(file_by_path),
+                    format_func=lambda path: f"{path} · {_format_size(file_by_path[path].get('size'))}",
+                    key=f"public_dataset_file_choice_{slug}_{public_id}",
+                )
+                file_size = file_by_path[public_path].get("size")
+                too_large = file_size is not None and file_size > MAX_DATASET_BYTES
+                if too_large:
+                    st.info("This file exceeds the 100 MB in-app limit. Download it from the dataset page and upload it above instead.")
+                if st.button("Import selected data file", type="primary", key=f"import_public_dataset_{slug}", disabled=too_large, icon=":material/download:"):
+                    try:
+                        with st.spinner("Downloading and loading the selected file…"):
+                            public_df = load_public_table(public_id, public_path)
+                        st.session_state.dataset = public_df
+                        st.session_state.trained = None
+                        rec = recommend_targets(public_df, project.get("description", ""))
+                        project["target"] = rec["recommended"]
+                        project["target_confirmed"] = not rec["needs_clarification"]
+                        project["dataset_source"] = f"Hugging Face: {public_id}/{public_path}"
+                        save_current()
+                        st.success(f"Imported the full file: {len(public_df):,} rows and {len(public_df.columns)} columns.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not import this file: {exc}")
 
 catalog = get_sample_catalog()
 sample_labels = {item["name"]: item["id"] for item in catalog}
