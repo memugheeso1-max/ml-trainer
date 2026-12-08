@@ -17,4 +17,3 @@ section[data-testid="stSidebar"] div.stButton > button:hover { border-color:#e6e
 .hero h1 { color:white; font-size:34px; margin:4px 0; }
 .eyebrow { color:#9cceff; letter-spacing:.15em; font-size:11px; font-weight:700; }
 .subtle { color:#7b8797; }
-div[data-testid="stMetric"] { background:#fff; border:1px solid #e7ebf1; border-radius:15px; padding:16px; }
